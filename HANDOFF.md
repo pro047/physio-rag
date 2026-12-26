@@ -4,6 +4,7 @@
 
 ## 현재 위치 (2026-12-26)
 - F-1(근거 자료 등록) 코드가 `feature/f-1-evidence-registration`에 있다. 실제 자료로 하는 확인(F-1 설계의 [사실] D:489~493)은 남았다. 검증 명령: `npm run check`
+- F-1 보완 예정: PDF·XML·텍스트를 모두 받고, 2단 PDF의 단 순서를 고친다 (PRD FR-9, FR-12~14). 고치기 전에는 2단 PDF를 등록하지 않는다. 시험용 논문은 `data/downloads/PMC11112513/`에 있다
 - 실행: `node bin/evidence.mjs` (`add`·`list`·`remove`). 자료는 명령을 실행한 체크아웃의 `data/evidence`에 저장되므로 실제 자료는 메인 폴더에서만 등록한다
 - 브랜치: `main` ← `develop` ← `feature/*`. 프로젝트 PRD는 `docs/prd/00-project.md`에 있다 (M1~M5, 기능 PRD는 F-1만 작성됨: `docs/prd/f-1-evidence-registration.md`)
 - 폴더 이름 `physio-rag`는 임시로 정한 것이다
