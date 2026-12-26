@@ -13,10 +13,12 @@ export type PublishedCitation = {
 export type ExperienceCitation = { kind: '임상 경험'; person: string }
 export type Citation = PublishedCitation | ExperienceCitation
 
+export type SourceFormat = 'PDF' | 'XML' | '텍스트'
 export type SourceRecord = {
   id: string              // SHA-256 hex of the stored file
   citation: Citation
-  originalFile: string    // 'original.pdf' | 'original.txt' | 'original.md'
+  originalFile: string    // 'original.pdf' | 'original.xml' | 'original.txt' | 'original.md'
+  format: SourceFormat
   readByOcr: boolean
   registeredAt: string    // ISO 8601
 }

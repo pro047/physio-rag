@@ -1,11 +1,11 @@
 import { open, readFile } from 'node:fs/promises'
 import { extname } from 'node:path'
-import { extractPdf, extractPlainText } from './extract.js'
-import type { PdfReader } from './extract.js'
+import { extractPdf, extractPlainText, extractXml } from './extract.js'
+import type { ExtractedText, PdfReader, XmlReader } from './extract.js'
 import { findPatientInfo } from './patient-info.js'
 import type { PatientInfoFinding } from './patient-info.js'
 import { isSameCitation, validateInput } from './source.js'
-import type { Citation, PageText, SourceInput, SourceRecord } from './source.js'
+import type { Citation, PageText, SourceFormat, SourceInput, SourceRecord } from './source.js'
 import type { EvidenceStore, StagedFile } from './store.js'
 
 export type RegisterResult =
@@ -15,9 +15,10 @@ export type RegisterResult =
   | { status: 'patient-info'; findings: PatientInfoFinding[] }
   | { status: 'failed'; reason: string }
 export type PageCounts = { total: number; textLayer: number; ocr: number; blank: number }
-export type RegisterDeps = { store: EvidenceStore; pdfReader: PdfReader; now: () => Date }
+export type RegisterDeps = { store: EvidenceStore; pdfReader: PdfReader; xmlReader: XmlReader; now: () => Date }
 
-const PDF_REQUIRED = '가이드라인·연구·교과서는 PDF 파일(.pdf)만 받습니다'
+const FORMATS = new Map<string, SourceFormat>([['.pdf', 'PDF'], ['.xml', 'XML'], ['.txt', '텍스트'], ['.md', '텍스트']])
+const PUBLISHED_REQUIRED = '가이드라인·연구·교과서는 PDF(.pdf), JATS XML(.xml), 텍스트(.txt·.md) 파일만 받습니다'
 const TEXT_REQUIRED = '임상 경험은 .txt 또는 .md 파일만 받습니다'
 
 async function hasPdfHeader(path: string): Promise<boolean> {
@@ -45,24 +46,33 @@ function countPages(pages: PageText[]): PageCounts {
   return { total: pages.length, textLayer: pages.length - ocr - blank, ocr, blank }
 }
 
+async function extract(
+  path: string,
+  format: SourceFormat,
+  deps: RegisterDeps,
+): Promise<ExtractedText> {
+  if (format === 'PDF') return extractPdf(path, deps.pdfReader)
+  if (format === 'XML') return extractXml(path, deps.xmlReader)
+  return extractPlainText(await readFile(path))
+}
+
 async function registerStaged(
   staged: StagedFile,
   originalFile: string,
+  format: SourceFormat,
   citation: Citation,
   deps: RegisterDeps,
 ): Promise<RegisterResult> {
   const isExperience = citation.kind === '임상 경험'
-  if (!isExperience && !(await hasPdfHeader(staged.path))) {
-    return { status: 'invalid', missing: [], problems: [`${PDF_REQUIRED}. 파일 내용이 PDF가 아닙니다`] }
+  if (format === 'PDF' && !(await hasPdfHeader(staged.path))) {
+    return { status: 'invalid', missing: [], problems: ['파일 내용이 PDF가 아닙니다'] }
   }
 
   // Checked before extraction so that slow OCR never runs for a known source.
   const duplicate = await findDuplicate(deps.store, staged.id, citation)
   if (duplicate) return duplicate
 
-  const extracted = isExperience
-    ? extractPlainText(await readFile(staged.path))
-    : await extractPdf(staged.path, deps.pdfReader)
+  const extracted = await extract(staged.path, format, deps)
 
   if (isExperience) {
     const findings = findPatientInfo(extracted.pages.map((page) => page.text).join('\n'))
@@ -77,6 +87,7 @@ async function registerStaged(
     id: staged.id,
     citation,
     originalFile,
+    format,
     readByOcr: extracted.readByOcr,
     registeredAt: deps.now().toISOString(),
   }
@@ -95,8 +106,9 @@ export async function registerSource(filePath: string, input: SourceInput, deps:
 
   const extension = extname(filePath).toLowerCase()
   const isExperience = citation.kind === '임상 경험'
-  if (!(isExperience ? ['.txt', '.md'] : ['.pdf']).includes(extension)) {
-    return { status: 'invalid', missing: [], problems: [isExperience ? TEXT_REQUIRED : PDF_REQUIRED] }
+  const format = FORMATS.get(extension)
+  if (!format || (isExperience && format !== '텍스트')) {
+    return { status: 'invalid', missing: [], problems: [isExperience ? TEXT_REQUIRED : PUBLISHED_REQUIRED] }
   }
   const originalFile = `original${extension}`
 
@@ -104,7 +116,7 @@ export async function registerSource(filePath: string, input: SourceInput, deps:
   let saved = false
   try {
     staged = await deps.store.stage(filePath, originalFile)
-    const result = await registerStaged(staged, originalFile, citation, deps)
+    const result = await registerStaged(staged, originalFile, format, citation, deps)
     saved = result.status === 'registered'
     return result
   } catch (error) {

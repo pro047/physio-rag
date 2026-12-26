@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
-import { extractPdf, extractPlainText } from '../../src/evidence/extract.js'
-import { fakePdfReader } from './helpers.js'
+import { extractPdf, extractPlainText, extractXml } from '../../src/evidence/extract.js'
+import { fakePdfReader, fakeXmlReader, jatsArticle, makeTempDir, writeInput } from './helpers.js'
 
 const PDF = '/made-up/original.pdf'
 
@@ -93,5 +93,34 @@ describe('extractPlainText', () => {
     ['공백뿐이면', ' \r\n\t\n'],
   ])('AC-23: 내용이 %s 이유와 함께 실패해야 한다', (_name, text) => {
     expect(() => extractPlainText(Buffer.from(text))).toThrow(/\S/)
+  })
+})
+
+describe('extractXml', () => {
+  test('AC-118: JATS를 읽으면 글을 OCR 표시 없이 1쪽으로 돌려줘야 한다', async () => {
+    const file = await writeInput(await makeTempDir(), 'article.xml', '<article/>')
+    const reader = fakeXmlReader(jatsArticle('<p>First made-up line.</p><p>Second made-up line.</p>'))
+
+    const result = await extractXml(file, reader)
+
+    expect(result).toEqual({
+      pages: [{ page: 1, text: 'First made-up line.\nSecond made-up line.', ocr: false }],
+      readByOcr: false,
+    })
+    expect(reader.calls).toEqual([file])
+  })
+
+  test('AC-118: 허용하지 않는 엔티티가 있으면 파서를 부르지 않고 그 표기가 든 이유로 실패해야 한다', async () => {
+    const file = await writeInput(await makeTempDir(), 'article.xml', jatsArticle('<p>made&nbsp;up</p>'))
+    const reader = fakeXmlReader(jatsArticle('<p>madeup</p>'))
+
+    await expect(extractXml(file, reader)).rejects.toThrow('지원하지 않는 문자 표기가 있습니다: &nbsp;')
+    expect(reader.calls).toEqual([])
+  })
+
+  test('파서가 예외를 던지면 그 이유로 실패해야 한다', async () => {
+    const file = await writeInput(await makeTempDir(), 'article.xml', '<article>')
+
+    await expect(extractXml(file, fakeXmlReader(new Error('가짜 XML 고장')))).rejects.toThrow('가짜 XML 고장')
   })
 })

@@ -1,22 +1,25 @@
 import { mkdir, readFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, test } from 'vitest'
-import type { PdfReader } from '../../src/evidence/extract.js'
+import type { PdfReader, XmlReader } from '../../src/evidence/extract.js'
 import { registerSource } from '../../src/evidence/register.js'
 import type { RegisterDeps } from '../../src/evidence/register.js'
 import type { SourceInput } from '../../src/evidence/source.js'
 import { createEvidenceStore } from '../../src/evidence/store.js'
-import { STUDY, entries, fakePdfReader, makeTempDir, pdfBytes, writeInput } from './helpers.js'
+import { STUDY, entries, fakePdfReader, fakeXmlReader, jatsArticle, makeTempDir, pdfBytes, writeInput } from './helpers.js'
 
 const NOW = '2026-12-26T01:02:03.000Z'
 const EXPERIENCE: SourceInput = { kind: '임상 경험', person: '홍가상' }
 const OTHER_STUDY: SourceInput = { ...STUDY, title: '다른 가상 연구', doi: '10.1234/other' }
 
-async function setup(pdfReader: PdfReader = fakePdfReader(['지어낸 본문'])) {
+async function setup(
+  pdfReader: PdfReader = fakePdfReader(['지어낸 본문']),
+  xmlReader: XmlReader = fakeXmlReader(jatsArticle('<p>지어낸 본문</p>')),
+) {
   const root = await makeTempDir()
   const dataDir = join(root, 'data')
   const store = createEvidenceStore(dataDir)
-  const deps: RegisterDeps = { store, pdfReader, now: () => new Date(NOW) }
+  const deps: RegisterDeps = { store, pdfReader, xmlReader, now: () => new Date(NOW) }
   const pdf = (name: string, text = name) => writeInput(root, name, pdfBytes([text]))
   const note = (name: string, text: string) => writeInput(root, name, text)
   const expectNothingSaved = async () => {
@@ -37,6 +40,7 @@ describe('등록', () => {
       id: expect.stringMatching(/^[0-9a-f]{64}$/),
       citation: { ...STUDY, kind },
       originalFile: 'original.pdf',
+      format: 'PDF',
       readByOcr: false,
       registeredAt: NOW,
     }
@@ -117,6 +121,116 @@ describe('등록', () => {
   })
 })
 
+describe('파일 형식', () => {
+  const XML_FILE = `<?xml version="1.0"?>\n${jatsArticle('<p>지어낸 본문</p>')}\n`
+  const FILES: [string, string, string, string | Buffer][] = [
+    ['source.pdf', 'PDF', 'original.pdf', pdfBytes(['made up'])],
+    ['source.xml', 'XML', 'original.xml', XML_FILE],
+    ['source.txt', '텍스트', 'original.txt', '지어낸 본문'],
+    ['source.md', '텍스트', 'original.md', '지어낸 본문'],
+    ['SOURCE.PDF', 'PDF', 'original.pdf', pdfBytes(['made up'])],
+    ['SOURCE.XML', 'XML', 'original.xml', XML_FILE],
+    ['SOURCE.TXT', '텍스트', 'original.txt', '지어낸 본문'],
+  ]
+  const CASES = ['가이드라인', '연구', '교과서'].flatMap((kind) => FILES.map((file) => [kind, ...file] as const))
+
+  test.each(CASES)(
+    'AC-119: %s를 %s로 등록하면 형식이 %s로 저장되고 출처·글·사본이 입력과 같아야 한다',
+    async (kind, name, format, originalFile, content) => {
+      const { root, store, deps } = await setup()
+      const file = await writeInput(root, name, content)
+
+      const result = await registerSource(file, { ...STUDY, kind }, deps)
+
+      const record = {
+        id: expect.stringMatching(/^[0-9a-f]{64}$/),
+        citation: { ...STUDY, kind },
+        originalFile,
+        format,
+        readByOcr: false,
+        registeredAt: NOW,
+      }
+      expect(result).toEqual({ status: 'registered', record, pages: { total: 1, textLayer: 1, ocr: 0, blank: 0 } })
+      const [saved] = await store.list()
+      expect(saved).toEqual(record)
+      expect(await store.readText(saved!.id)).toEqual([{ page: 1, text: '지어낸 본문', ocr: false }])
+      expect((await readFile(store.originalPath(saved!))).equals(await readFile(file))).toBe(true)
+    },
+  )
+
+  test('AC-119: 임상 경험을 등록하면 형식이 텍스트로 저장돼야 한다', async () => {
+    const { store, deps, note } = await setup()
+
+    await registerSource(await note('note.md', '굴곡 시 통증'), EXPERIENCE, deps)
+
+    expect((await store.list()).map((record) => record.format)).toEqual(['텍스트'])
+  })
+
+  test.each<[string, string, string | Error, string]>([
+    ['JATS가 아닌 XML이면', '<html/>', '<html><body><p>made up</p></body></html>', 'JATS'],
+    ['깨진 XML이면', '<article>', new Error('XML을 읽을 수 없습니다'), 'XML을 읽을 수 없습니다'],
+    ['본문이 없는 JATS면', '<article/>', '<article><front></front></article>', '본문이 없'],
+    ['이름 있는 엔티티가 있으면', '<article>&nbsp;</article>', jatsArticle('<p>made up</p>'), '&nbsp;'],
+  ])('AC-120: %s 이유를 돌려주고 아무것도 남기지 않아야 한다', async (_name, content, canonical, reason) => {
+    const { root, deps, expectNothingSaved } = await setup(undefined, fakeXmlReader(canonical))
+
+    const result = await registerSource(await writeInput(root, 'source.xml', content), STUDY, deps)
+
+    expect(result).toEqual({ status: 'failed', reason: expect.stringContaining(reason) })
+    await expectNothingSaved()
+  })
+
+  const LITERATURE_FORMATS = '가이드라인·연구·교과서는 PDF(.pdf), JATS XML(.xml), 텍스트(.txt·.md) 파일만 받습니다'
+  const EXPERIENCE_FORMATS = '임상 경험은 .txt 또는 .md 파일만 받습니다'
+
+  test.each<[string, string, SourceInput, string]>([
+    ['문헌에 .docx', 'source.docx', STUDY, LITERATURE_FORMATS],
+    ['문헌에 .nxml', 'source.nxml', STUDY, LITERATURE_FORMATS],
+    ['문헌에 확장자가 없는', 'source', STUDY, LITERATURE_FORMATS],
+    ['임상 경험에 .xml', 'note.xml', EXPERIENCE, EXPERIENCE_FORMATS],
+  ])('AC-121: %s 파일을 넣으면 받는 형식을 알려주고 저장하지 않아야 한다', async (_name, fileName, input, problem) => {
+    const { root, deps, expectNothingSaved } = await setup()
+
+    const result = await registerSource(await writeInput(root, fileName, '지어낸 글'), input, deps)
+
+    expect(result).toEqual({ status: 'invalid', missing: [], problems: [problem] })
+    await expectNothingSaved()
+  })
+
+  test.each(['source.txt', 'source.md'])('AC-122: 문헌 %s에 날짜와 병원 이름이 있어도 등록돼야 한다', async (name) => {
+    const text = '2021-03-05 서울가상병원에서 모집\n45세 남성\n'
+    const { store, deps, note } = await setup()
+
+    const result = await registerSource(await note(name, text), STUDY, deps)
+
+    if (result.status !== 'registered') throw new Error(`expected registered, got ${result.status}`)
+    expect(await store.readText(result.record.id)).toEqual([{ page: 1, text, ocr: false }])
+  })
+
+  test('AC-122: UTF-8이 아니거나 빈 문헌 텍스트면 이유를 돌려주고 저장하지 않아야 한다', async () => {
+    const { root, deps, expectNothingSaved } = await setup()
+
+    const eucKr = await registerSource(await writeInput(root, 'euckr.txt', Uint8Array.of(0xb0, 0xa1)), STUDY, deps)
+    const empty = await registerSource(await writeInput(root, 'empty.txt', ' \n'), STUDY, deps)
+
+    expect(eucKr).toEqual({ status: 'failed', reason: expect.stringContaining('UTF-8') })
+    expect(empty).toEqual({ status: 'failed', reason: expect.stringMatching(/\S/) })
+    await expectNothingSaved()
+  })
+
+  test('같은 출처를 PDF로 등록한 뒤 XML로 등록하면 읽지 않고 중복으로 막아야 한다', async () => {
+    const xmlReader = fakeXmlReader(jatsArticle('<p>지어낸 본문</p>'))
+    const { root, store, deps, pdf } = await setup(undefined, xmlReader)
+    await registerSource(await pdf('source.pdf'), STUDY, deps)
+    const [existing] = await store.list()
+
+    const result = await registerSource(await writeInput(root, 'source.xml', XML_FILE), STUDY, deps)
+
+    expect(result).toEqual({ status: 'duplicate', by: 'citation', existing })
+    expect(xmlReader.calls).toEqual([])
+  })
+})
+
 describe('입력 거부', () => {
   test('AC-3: 출처 항목이 빠지면 빠진 이름을 모두 돌려주고 저장하지 않아야 한다', async () => {
     const { deps, pdf, expectNothingSaved } = await setup()
@@ -137,7 +251,7 @@ describe('입력 거부', () => {
   })
 
   test.each<[string, string, string | Buffer, SourceInput, RegExp[]]>([
-    ['문헌에 .txt', 'source.txt', '지어낸 글', STUDY, [/pdf/i]],
+    ['문헌에 .docx', 'source.docx', '지어낸 글', STUDY, [/pdf/i, /xml/i, /txt/i, /md/i]],
     ['문헌에 내용이 PDF가 아닌 .pdf', 'fake.pdf', 'not a pdf', STUDY, [/pdf/i]],
     ['문헌에 PDF 표시가 너무 뒤에 있는 .pdf', 'late.pdf', Buffer.concat([Buffer.alloc(2000, 32), pdfBytes(['x'])]), STUDY, [/pdf/i]],
     ['임상 경험에 .pdf', 'note.pdf', pdfBytes(['x']), EXPERIENCE, [/txt/i, /md/i]],

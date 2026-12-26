@@ -15,6 +15,7 @@ registerHooks({
 
 const { runCli } = await import('../src/evidence/cli.ts')
 const { createMacosPdfReader } = await import('../src/evidence/macos-pdf-reader.ts')
+const { createMacosXmlReader } = await import('../src/evidence/macos-xml-reader.ts')
 const { createEvidenceStore } = await import('../src/evidence/store.ts')
 
 const dataDir = process.env.EVIDENCE_DATA_DIR
@@ -38,6 +39,7 @@ function confirm(question) {
 process.exitCode = await runCli(process.argv.slice(2), {
   store: createEvidenceStore(dataDir),
   pdfReader: createMacosPdfReader(),
+  xmlReader: createMacosXmlReader(),
   now: () => new Date(),
   out: (line) => console.log(line),
   err: (line) => console.error(line),

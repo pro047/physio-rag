@@ -7,7 +7,7 @@ import { runCli } from '../../src/evidence/cli.js'
 import type { CliDeps } from '../../src/evidence/cli.js'
 import type { PdfReader } from '../../src/evidence/extract.js'
 import { createEvidenceStore } from '../../src/evidence/store.js'
-import { entries, experienceRecord, fakePdfReader, makeTempDir, pdfBytes, snapshot, writeInput, writeSourceFolder } from './helpers.js'
+import { entries, experienceRecord, fakePdfReader, fakeXmlReader, jatsArticle, makeTempDir, pdfBytes, snapshot, writeInput, writeSourceFolder } from './helpers.js'
 
 const BIN = fileURLToPath(new URL('../../bin/evidence.mjs', import.meta.url))
 const STUDY_ARGS = ['--kind', '연구', '--title', '가상 요통 연구', '--author', '홍가상', '--year', '2021']
@@ -28,6 +28,7 @@ async function setup(pdfReader: PdfReader = fakePdfReader(['지어낸 본문']))
     const deps: CliDeps = {
       store,
       pdfReader: reader,
+      xmlReader: fakeXmlReader(jatsArticle('<p>지어낸 본문</p>')),
       now: () => new Date((clock += 1000)),
       out: (line) => out.push(line),
       err: (line) => err.push(line),
@@ -114,6 +115,67 @@ describe('add', () => {
 
     expect(result.code).toBe(1)
     expect(result.err).toContain('가짜 추출 고장')
+  })
+})
+
+describe('파일 형식', () => {
+  const FILES: [string, string, string | Buffer][] = [
+    ['PDF', 'source.pdf', pdfBytes(['x'])],
+    ['XML', 'source.xml', jatsArticle('<p>지어낸 본문</p>')],
+    ['텍스트', 'source.txt', '지어낸 본문'],
+  ]
+
+  test('AC-123: 형식이 다른 자료가 섞여 있으면 목록에 자료마다 근거 종류 다음 줄에 형식이 나와야 한다', async () => {
+    const { root, run } = await setup()
+    for (const [format, name, content] of FILES) {
+      const args = ['--kind', '연구', '--title', `가상 ${format} 연구`, '--author', '홍가상', '--year', '2021', '--isbn', '978-1']
+      await run(['add', await writeInput(root, name, content), ...args])
+    }
+    await run(['add', await writeInput(root, 'note.md', '굴곡 시 통증'), ...EXPERIENCE_ARGS])
+
+    const result = await run(['list'])
+
+    const sources = result.out.split(/^ID: /m).slice(1).map((source) => source.split('\n').slice(1, 4))
+    expect(sources).toEqual([
+      ['  근거 종류: 연구', '  파일 형식: PDF', '  제목: 가상 PDF 연구'],
+      ['  근거 종류: 연구', '  파일 형식: XML', '  제목: 가상 XML 연구'],
+      ['  근거 종류: 연구', '  파일 형식: 텍스트', '  제목: 가상 텍스트 연구'],
+      ['  근거 종류: 임상 경험', '  파일 형식: 텍스트', '  누구의 경험인지: 박경험'],
+    ])
+  })
+
+  test.each(FILES)('AC-123: %s 자료를 지우거나 다시 등록하면 삭제 확인과 중복 안내에 형식이 나와야 한다', async (format, name, content) => {
+    const { root, store, run } = await setup()
+    const file = await writeInput(root, name, content)
+    await run(['add', file, ...STUDY_ARGS, ...STUDY_IDS])
+    const [record] = await store.list()
+
+    const removal = await run(['remove', record!.id], false)
+    const duplicate = await run(['add', file, ...STUDY_ARGS, ...STUDY_IDS])
+
+    expect(removal.shownBeforeConfirm[0]!.split('\n')).toContain(`  파일 형식: ${format}`)
+    expect(duplicate.err.split('\n')).toContain(`  파일 형식: ${format}`)
+  })
+
+  test.each(FILES)('AC-124: %s 문헌을 등록하면 쪽수 줄은 PDF일 때만 나와야 한다', async (format, name, content) => {
+    const { root, run } = await setup()
+
+    const result = await run(['add', await writeInput(root, name, content), ...STUDY_ARGS, ...STUDY_IDS])
+
+    expect(result).toMatchObject({ code: 0, err: '' })
+    expect(result.out).toContain('등록했습니다')
+    const pageLines = result.out.split('\n').filter((line) => /전체 \d+쪽/.test(line))
+    expect(pageLines).toEqual(format === 'PDF' ? ['전체 1쪽: 글자층 1쪽, OCR 0쪽, 글자 없음 0쪽'] : [])
+    expect(result.out).not.toContain('환자 정보')
+  })
+
+  test('사용법을 보여주면 받는 파일 확장자가 모두 나와야 한다', async () => {
+    const { run } = await setup()
+
+    const result = await run(['add'])
+
+    expect(result.code).toBe(1)
+    for (const extension of ['.pdf', '.xml', '.txt', '.md']) expect(result.err).toContain(extension)
   })
 })
 
@@ -285,6 +347,29 @@ describe('bin/evidence.mjs', () => {
 
     expect(result.status).toBe(0)
     expect(await entries(root, 'data', 'sources')).toEqual([])
+  })
+
+  test('AC-125: JATS XML을 실제로 등록하면 참고문헌 번호가 구분된 글이 저장되고 목록에 XML로 나와야 한다', { timeout: TIMEOUT }, async () => {
+    const root = await makeTempDir()
+    const xml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE article PUBLIC "-//NLM//DTD JATS (Z39.96) Journal Archiving and Interchange DTD v1.3 20210610//EN" "JATS-archivearticle1-3.dtd">',
+      '<article xmlns:xlink="http://www.w3.org/1999/xlink"><front/><body>',
+      '<!-- made up --><p>A made-up trial from 2017<sup><xref ref-type="bibr" rid="b40">40</xref></sup> &#x3b1; &lt; 5.</p>',
+      '</body></article>',
+    ].join('\n')
+    const file = await writeInput(root, 'article.xml', xml)
+
+    const added = runBin(root, ['add', file, ...STUDY_ARGS, ...STUDY_IDS])
+    const listed = runBin(root, ['list'])
+
+    expect(added).toMatchObject({ status: 0, stderr: '' })
+    const store = createEvidenceStore(join(root, 'data'))
+    const [record] = await store.list()
+    expect(await store.readText(record!.id)).toEqual([{ page: 1, text: 'A made-up trial from 2017[40] α < 5.', ocr: false }])
+    expect(await readFile(store.originalPath(record!), 'utf8')).toBe(xml)
+    expect(listed.status).toBe(0)
+    expect(listed.stdout.split('\n')).toContain('  파일 형식: XML')
   })
 
   test('입력 오류면 이유를 stderr에 쓰고 종료 코드가 1이어야 한다', { timeout: TIMEOUT }, async () => {

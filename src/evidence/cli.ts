@@ -13,6 +13,7 @@ const USAGE = [
   '사용법:',
   '  add <파일> --kind <가이드라인|연구|교과서> --title <제목> --author <저자/기관> --year <연도> [--doi <DOI>] [--url <URL>] [--isbn <ISBN>]',
   '  add <파일> --kind "임상 경험" --person <누구의 경험인지>',
+  '    파일: 가이드라인·연구·교과서는 .pdf·.xml·.txt·.md, 임상 경험은 .txt·.md',
   '  list',
   '  remove <ID>',
 ]
@@ -46,6 +47,7 @@ function describeSource(record: SourceRecord, path: string): string[] {
   return [
     `ID: ${record.id.slice(0, 12)}`,
     `  근거 종류: ${citation.kind}`,
+    `  파일 형식: ${record.format}`,
     ...fields.filter(([, value]) => value).map(([name, value]) => `  ${name}: ${value}`),
     `  사본: ${path}`,
     ...(record.readByOcr ? ['  OCR로 읽음'] : []),
@@ -63,7 +65,7 @@ function report(result: RegisterResult, deps: CliDeps): number {
       deps.out(`등록했습니다 (ID: ${result.record.id.slice(0, 12)})`)
       if (result.record.citation.kind === '임상 경험') {
         deps.out('환자 정보 검사에서 걸린 것이 없습니다. 호칭 없이 적힌 이름처럼 찾지 못하는 것이 있으니 직접 한 번 더 확인하세요')
-      } else {
+      } else if (result.record.format === 'PDF') {
         const { total, textLayer, ocr, blank } = result.pages
         deps.out(`전체 ${total}쪽: 글자층 ${textLayer}쪽, OCR ${ocr}쪽, 글자 없음 ${blank}쪽`)
       }

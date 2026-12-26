@@ -1,5 +1,5 @@
 // Runs under `osascript -l JavaScript`, not Node. Prints one JSON object to stdout.
-//   text <absolute path>              -> {"ok":true,"pages":["...",null]}
+//   text <absolute path>              -> {"ok":true,"pages":[{"text":"...","box":{...},"lines":[...]},null]}
 //   ocr <absolute path> <pageIndex>   -> {"ok":true,"text":"..."}
 //   failure                           -> {"ok":false,"reason":"..."}
 ObjC.import('PDFKit')
@@ -10,11 +10,43 @@ function fail(reason) {
   return { ok: false, reason: reason }
 }
 
+function rectangle(rect) {
+  return { x: rect.origin.x, y: rect.origin.y, width: rect.size.width, height: rect.size.height }
+}
+
+function isFiniteRectangle(rect) {
+  return [rect.x, rect.y, rect.width, rect.height].every(Number.isFinite)
+}
+
+// Line selections with their boxes, in PDFKit's order. An empty list keeps the page text as it is.
+function readLines(page) {
+  const whole = page.selectionForRange($.NSMakeRange(0, Number(page.numberOfCharacters)))
+  if (whole.isNil()) return []
+  const lines = ObjC.unwrap(whole.selectionsByLine).map(function (selection) {
+    const line = rectangle(selection.boundsForPage(page))
+    const text = ObjC.unwrap(selection.string)
+    line.text = typeof text === 'string' ? text : ''
+    return line
+  })
+  return lines.every(isFiniteRectangle) ? lines : []
+}
+
 function readPages(doc, count) {
   const pages = []
   for (let i = 0; i < count; i++) {
-    const text = ObjC.unwrap(doc.pageAtIndex(i).string)
-    pages.push(typeof text === 'string' ? text : null)
+    const page = doc.pageAtIndex(i)
+    const text = ObjC.unwrap(page.string)
+    if (typeof text !== 'string') {
+      pages.push(null)
+      continue
+    }
+    const box = rectangle(page.boundsForBox(0))
+    const usable = isFiniteRectangle(box)
+    pages.push({
+      text: text,
+      box: usable ? box : { x: 0, y: 0, width: 0, height: 0 },
+      lines: usable ? readLines(page) : [],
+    })
   }
   return { ok: true, pages: pages }
 }

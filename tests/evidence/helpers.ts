@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { onTestFinished } from 'vitest'
-import type { PdfReader } from '../../src/evidence/extract.js'
+import type { PdfReader, XmlReader } from '../../src/evidence/extract.js'
 import type { SourceInput, SourceRecord } from '../../src/evidence/source.js'
 
 // Every document, person and hospital below is made up.
@@ -34,7 +34,34 @@ export function pdfBytes(pages: string[]): Buffer {
       `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
     )
   })
-  let body = '%PDF-1.4\n'
+  return assemblePdf(objects)
+}
+
+/**
+ * A tagged two-column page whose right column is written first, in the stream and in the structure tree.
+ * PDFKit follows the tags, so its own text starts with the right column. Untagged pages come out in order by themselves.
+ */
+export function taggedRightFirstPdf(left: string[], right: string[]): Buffer {
+  const column = (lines: string[], x: number) =>
+    lines.map((text, i) => `BT /F1 9 Tf ${x} ${700 - i * 12} Td (${text}) Tj ET`).join('\n')
+  const stream = [column(right, 310), column(left, 55)].map((part, i) => `/P <</MCID ${i}>> BDC\n${part}\nEMC`).join('\n')
+  return assemblePdf([
+    '<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 6 0 R >>',
+    '<< /Type /Pages /Kids [4 0 R] /Count 1 >>',
+    '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>',
+    '<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /StructParents 0 /Resources << /Font << /F1 3 0 R >> >> /Contents 5 0 R >>',
+    `<< /Length ${stream.length} >>\nstream\n${stream}\nendstream`,
+    '<< /Type /StructTreeRoot /K 7 0 R /ParentTree 10 0 R >>',
+    '<< /Type /StructElem /S /Document /P 6 0 R /K [8 0 R 9 0 R] >>',
+    '<< /Type /StructElem /S /P /P 7 0 R /Pg 4 0 R /K 0 >>',
+    '<< /Type /StructElem /S /P /P 7 0 R /Pg 4 0 R /K 1 >>',
+    '<< /Nums [0 [8 0 R 9 0 R]] >>',
+  ])
+}
+
+/** Object 1 must be the catalog. */
+function assemblePdf(objects: string[]): Buffer {
+  let body = '%PDF-1.7\n'
   const offsets: number[] = []
   objects.forEach((object, i) => {
     offsets.push(body.length)
@@ -80,6 +107,26 @@ export function fakePdfReader(
   }
 }
 
+export type FakeXmlReader = XmlReader & { calls: string[] }
+
+/** `canonical` is what the parser would return for any file, or an error to throw. */
+export function fakeXmlReader(canonical: string | Error): FakeXmlReader {
+  const calls: string[] = []
+  return {
+    calls,
+    async readCanonical(xmlPath) {
+      calls.push(xmlPath)
+      if (canonical instanceof Error) throw canonical
+      return canonical
+    },
+  }
+}
+
+/** Canonical XML of a small made-up article: no DOCTYPE and no self-closing tags. */
+export function jatsArticle(body: string, back = ''): string {
+  return `<article><front></front><body>${body}</body>${back}</article>`
+}
+
 export const STUDY: SourceInput = {
   kind: '연구',
   title: '가상 요통 운동 연구',
@@ -122,7 +169,7 @@ export async function writeSourceFolder(dataDir: string, record: SourceRecord, t
 }
 
 export function experienceRecord(id: string, person: string, registeredAt = '2026-01-01T00:00:00.000Z'): SourceRecord {
-  return { id, citation: { kind: '임상 경험', person }, originalFile: 'original.txt', readByOcr: false, registeredAt }
+  return { id, citation: { kind: '임상 경험', person }, originalFile: 'original.txt', format: '텍스트', readByOcr: false, registeredAt }
 }
 
 /** Process id of a child that has already exited. */

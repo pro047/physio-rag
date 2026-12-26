@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises'
+import { findCustomEntity, jatsToText } from './jats.js'
 import type { PageText } from './source.js'
 
 export interface PdfReader {
@@ -5,6 +7,10 @@ export interface PdfReader {
   readTextLayer(pdfPath: string): Promise<(string | null)[]>
   /** pageIndex starts at 0. Returns '' when no characters are recognized. Throws on failure or timeout. */
   recognizePage(pdfPath: string, pageIndex: number): Promise<string>
+}
+export interface XmlReader {
+  /** Canonical XML without DOCTYPE, CDATA and comments. Throws when the file is not well-formed. */
+  readCanonical(xmlPath: string): Promise<string>
 }
 export type ExtractedText = { pages: PageText[]; readByOcr: boolean }
 
@@ -23,6 +29,14 @@ export async function extractPdf(pdfPath: string, reader: PdfReader): Promise<Ex
   }
   if (pages.every((page) => !page.text)) throw new Error('글자를 전혀 읽지 못했습니다')
   return { pages, readByOcr: pages.some((page) => page.ocr) }
+}
+
+export async function extractXml(xmlPath: string, reader: XmlReader): Promise<ExtractedText> {
+  // Checked before parsing: the parser silently drops unknown entities and can hang on nested ones.
+  const entity = findCustomEntity(await readFile(xmlPath))
+  if (entity) throw new Error(`지원하지 않는 문자 표기가 있습니다: ${entity}`)
+  const text = jatsToText(await reader.readCanonical(xmlPath))
+  return { pages: [{ page: 1, text, ocr: false }], readByOcr: false }
 }
 
 export function extractPlainText(bytes: Uint8Array): ExtractedText {
