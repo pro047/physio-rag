@@ -1,0 +1,6 @@
+# serial-agent-pipeline 저장소 설정 — KEY=value, 값은 글자 그대로 (셸 확장 없음). sap doctor 로 점검.
+# sap config 가 2026-12-26 에 만들었다: 후보 중 이 저장소에서 통과한 명령만 넣었다.
+
+TEST_CMDS=npm test
+TEST_CMDS=npm run typecheck
+TEST_CMDS=npm run check
