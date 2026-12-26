@@ -25,6 +25,15 @@ test('AC-115: 파일 이름에 공백·따옴표·한글이 있어도 읽어야 
   expect((await createMacosXmlReader().readCanonical(file)).trim()).toBe('<article><p>made up</p></article>')
 })
 
+test('요소 사이에 공백만 있으면 그 공백을 남겨야 한다', { timeout: TIMEOUT }, async () => {
+  const xml = '<article><p>one <italic>two</italic> <bold>three</bold></p></article>'
+  const file = await writeInput(await makeTempDir(), 'article.xml', xml)
+
+  const result = await createMacosXmlReader().readCanonical(file)
+
+  expect(result.trim()).toBe(xml)
+})
+
 test('UTF-8이 아니어도 XML 선언의 인코딩대로 읽어야 한다', { timeout: TIMEOUT }, async () => {
   const bytes = Buffer.from('<?xml version="1.0" encoding="ISO-8859-1"?><article><p>caf\u00e9</p></article>', 'latin1')
   const file = await writeInput(await makeTempDir(), 'latin1.xml', bytes)

@@ -50,6 +50,9 @@ const BLOCK = new Set(
     'disp-formula disp-formula-group boxed-text fig fig-group table-wrap table-wrap-foot caption tr ref ack app fn ' +
     'verse-group verse-line speech statement body back supplementary-material attrib sub-article response kwd-group').split(' '),
 )
+// Parts of a mixed-citation that publishers often write with nothing between them.
+const CITATION_PARTS = new Set(['mixed-citation', 'person-group', 'name', 'string-name'])
+const FORMATTING = new Set(['italic', 'bold', 'sup', 'sub', 'underline', 'sc'])
 const SKIP = new Set(['graphic', 'inline-graphic', 'media', 'object-id', 'processing-meta', 'tex-math'])
 
 const flat = (node: XmlNode): string => (typeof node === 'string' ? node : node.children.map(flat).join(''))
@@ -124,6 +127,15 @@ function createRenderer() {
       node.children.forEach((c) => {
         walk(c, { ...next, element: true })
         text(' ')
+      })
+    } else if (context.ref && CITATION_PARTS.has(node.name)) {
+      node.children.forEach((c, index) => {
+        const previous = node.children[index - 1]
+        const isPart = typeof c !== 'string' && !FORMATTING.has(c.name)
+        const afterPart = previous !== undefined && typeof previous !== 'string' && !FORMATTING.has(previous.name)
+        const isIdentifier = isPart && (c.name === 'pub-id' || c.name === 'ext-link')
+        if (isPart && (afterPart || (isIdentifier && !/[([]$/.test(line)))) text(' ')
+        walk(c, next)
       })
     } else each(next)
     if (isBlock) newLine()

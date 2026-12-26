@@ -58,6 +58,27 @@ describe('숫자 구분', () => {
     expect(result.split('\n')).toEqual(['Made up.', 'J Fake 2017 40 12'])
   })
 
+  test('mixed-citation의 항목이 공백 없이 이어지면 저자와 식별자를 띄워야 한다', () => {
+    const name = (surname: string, given: string) => `<name><surname>${surname}</surname><given-names>${given}</given-names></name>`
+    const citation = [
+      `<mixed-citation><person-group>${name('Fake', 'A')}${name('Made', 'B')}</person-group> <article-title>Up.</article-title> `,
+      '<year>2020</year>;<volume>8</volume>:<fpage>299</fpage>.',
+      '<pub-id pub-id-type="doi">10.1234/fake.175</pub-id><pub-id pub-id-type="pmid">12345678</pub-id><pub-id pub-id-type="pmcid">PMC7654321</pub-id></mixed-citation>',
+    ].join('')
+
+    const result = jatsToText(jatsArticle('<p>Made up.</p>', `<back><ref-list><ref>${citation}</ref></ref-list></back>`))
+
+    expect(result.split('\n')).toEqual(['Made up.', 'Fake A Made B Up. 2020;8:299. 10.1234/fake.175 12345678 PMC7654321'])
+  })
+
+  test('참고문헌 제목 안의 서식 요소가 이어지면 띄우지 않아야 한다', () => {
+    const citation = '<mixed-citation><article-title>H<sub>2</sub><italic>x</italic></article-title> <italic>J</italic><bold>F</bold></mixed-citation>'
+
+    const result = jatsToText(jatsArticle('<p>Made up.</p>', `<back><ref-list><ref>${citation}</ref></ref-list></back>`))
+
+    expect(result.split('\n')).toEqual(['Made up.', 'H2x JF'])
+  })
+
   test('AC-110: 숫자 뒤의 위첨자 숫자면 앞 숫자와 구분돼야 한다', () => {
     expect(paragraph('About 10<sup>2</sup> steps.')).toBe('About 10^2 steps.')
   })
